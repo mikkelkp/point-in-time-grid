@@ -1,13 +1,14 @@
 from pollination_dsl.dag import Inputs, DAG, task, Outputs
 from dataclasses import dataclass
-from pollination.honeybee_radiance.raytrace import RayTracingPointInTime
+from pollination.honeybee_radiance.raytrace import RayTracingSpectral
 
 # input/output alias
 from pollination.alias.inputs.model import hbjson_model_grid_input
 from pollination.alias.inputs.pit import point_in_time_metric_input
 from pollination.alias.inputs.radiancepar import rad_par_daylight_factor_input
 from pollination.alias.inputs.grid import grid_filter_input, cpu_count
-from pollination.alias.outputs.daylight import point_in_time_grid_results
+from pollination.alias.outputs.daylight import point_in_time_grid_photopic, \
+    point_in_time_grid_melanopic, point_in_time_grid_scotopic
 
 from ._prepare_folder import PointInTimeGridPrepareFolder
 from ._postprocess_results import PointInTimeGridPostProcess
@@ -65,7 +66,7 @@ class PointInTimeGridEntryPoint(DAG):
         'precedence over the cpu_count and can be used to ensure that '
         'the parallelization does not result in generating unnecessarily small '
         'sensor grids.',
-        default=1000, default_local=500,
+        default=500, default_local=200,
         spec={'type': 'integer', 'minimum': 1}
     )
 
@@ -73,6 +74,19 @@ class PointInTimeGridEntryPoint(DAG):
         description='The radiance parameters for ray tracing',
         default='-ab 2 -aa 0.1 -ad 2048 -ar 64',
         alias=rad_par_daylight_factor_input
+    )
+
+    spectral_samples = Inputs.int(
+        description='The number of spectral samples.', default=20,
+        spec={'type': 'integer', 'minimum': 3, 'maximum': 24}
+    )
+
+    wavelength_minimum = Inputs.int(
+        description='The minimum wavelength of the spectrum.', default=380
+    )
+
+    wavelength_maximum = Inputs.int(
+        description='The maximum wavelength of the spectrum.', default=780
     )
 
     @task(template=PointInTimeGridPrepareFolder)
@@ -100,27 +114,33 @@ class PointInTimeGridEntryPoint(DAG):
         ]
 
     @task(
-        template=RayTracingPointInTime,
+        template=RayTracingSpectral,
         needs=[prepare_folder_point_in_time_grid],
         loop=prepare_folder_point_in_time_grid._outputs.sensor_grids,
         sub_folder='initial_results/{{item.full_id}}',  # subfolder for each grid
         sub_paths={
             'grid': 'grid/{{item.full_id}}.pts',
             'scene_file': 'scene.oct',
-            'bsdf_folder': 'bsdf'
+            'bsdf_folder': 'bsdf',
+            'sky_folder': 'sky'
         }
     )
     def point_in_time_grid_ray_tracing(
         self,
         radiance_parameters=radiance_parameters,
+        spectral_samples=spectral_samples,
+        wavelength_minimum=wavelength_minimum,
+        wavelength_maximum=wavelength_maximum,
         metric=metric,
+        fixed_radiance_parameters='-faf -co',
         scene_file=prepare_folder_point_in_time_grid._outputs.resources,
         grid=prepare_folder_point_in_time_grid._outputs.resources,
-        bsdf_folder=prepare_folder_point_in_time_grid._outputs.model_folder
+        bsdf_folder=prepare_folder_point_in_time_grid._outputs.model_folder,
+        sky_folder=prepare_folder_point_in_time_grid._outputs.resources
     ):
         return [
             {
-                'from': RayTracingPointInTime()._outputs.result,
+                'from': RayTracingSpectral()._outputs.result,
                 'to': '../{{item.name}}.res'
             }
         ]
@@ -130,8 +150,9 @@ class PointInTimeGridEntryPoint(DAG):
         needs=[point_in_time_grid_ray_tracing]
     )
     def post_process_point_in_time_grid(
-        self, results_folder='initial_results',
-        grids_info='resources/grids_info.json'
+        self, results_folder='initial_results', grids_info='resources/grids_info.json',
+        metric=metric, spectral_samples=spectral_samples,
+        wavelength_minimum=wavelength_minimum, wavelength_maximum=wavelength_maximum
     ):
         return [
             {
@@ -141,7 +162,25 @@ class PointInTimeGridEntryPoint(DAG):
         ]
 
     results = Outputs.folder(
-        source='results/pit', description='Folder with raw result files (.res) that '
+        source='results/raw', description='Folder with raw result files (.res) that '
         'contain numerical values for each sensor. Values are in standard SI units of '
-        'the input metric (lux, W/m2, cd/m2, W/m2-sr).', alias=point_in_time_grid_results
+        'the input metric (lux, W/m2, cd/m2, W/m2-sr).'
+    )
+
+    photopic = Outputs.folder(
+        source='results/photopic', description='Folder with raw result files (.res) that '
+        'contain numerical values for each sensor. Values are in standard SI units of '
+        'the input metric (lux, W/m2, cd/m2, W/m2-sr).', alias=point_in_time_grid_photopic
+    )
+
+    melanopic = Outputs.folder(
+        source='results/melanopic', description='Folder with raw result files (.res) that '
+        'contain numerical values for each sensor. Values are in standard SI units of '
+        'the input metric (lux, W/m2, cd/m2, W/m2-sr).', alias=point_in_time_grid_melanopic
+    )
+
+    scotopic = Outputs.folder(
+        source='results/scotopic', description='Folder with raw result files (.res) that '
+        'contain numerical values for each sensor. Values are in standard SI units of '
+        'the input metric (lux, W/m2, cd/m2, W/m2-sr).', alias=point_in_time_grid_scotopic
     )

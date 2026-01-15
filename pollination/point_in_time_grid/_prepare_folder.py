@@ -1,7 +1,7 @@
 """Prepare folder DAG for point-in-time Grid-based."""
 from pollination_dsl.dag import Inputs, GroupedDAG, task, Outputs
 from dataclasses import dataclass
-from pollination.honeybee_radiance.sky import GenSky, AdjustSkyForMetric
+from pollination.honeybee_radiance.sky import GenSky, AdjustSkyForMetric, RunSpectralSky
 from pollination.honeybee_radiance.octree import CreateOctreeWithSky
 from pollination.honeybee_radiance.translate import CreateRadianceFolderGrid
 from pollination.honeybee_radiance.grid import SplitGridFolder
@@ -99,6 +99,22 @@ class PointInTimeGridPrepareFolder(GroupedDAG):
             }
         ]
 
+    @task(
+        template=RunSpectralSky,
+        needs=[adjust_sky]
+    )
+    def run_spectral_sky(self, input_sky=adjust_sky._outputs.adjusted_sky, sky_directory='./sky'):
+        return [
+            {
+                'from': RunSpectralSky()._outputs.output_sky,
+                'to': 'resources/weather.sky'
+            },
+            {
+                'from': RunSpectralSky()._outputs.sky_folder,
+                'to': 'resources/sky'
+            }
+        ]
+
     @task(template=CreateRadianceFolderGrid, annotations={'main_task': True})
     def create_rad_folder(
         self, input_model=model, grid_filter=grid_filter
@@ -120,11 +136,11 @@ class PointInTimeGridPrepareFolder(GroupedDAG):
         ]
 
     @task(
-        template=CreateOctreeWithSky, needs=[adjust_sky, create_rad_folder]
+        template=CreateOctreeWithSky, needs=[run_spectral_sky, create_rad_folder]
     )
     def create_octree(
         self, model=create_rad_folder._outputs.model_folder,
-        sky=adjust_sky._outputs.adjusted_sky
+        sky=run_spectral_sky._outputs.output_sky
     ):
         """Create octree from radiance folder and sky."""
         return [
